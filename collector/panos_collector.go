@@ -56,6 +56,7 @@ func NewPanosCollector(ctx context.Context, host string, username string, passwo
 	panoramaCollector := NewPanoramaCollector(ctx, namespace, panosClient)
 	systemResourceUtilCollector := NewSystemResourceUtilCollector(ctx, namespace, panosClient)
 	networkCollector := NewNetworkCollector(ctx, namespace, panosClient)
+	bgpCollector := NewBGPCollector(ctx, namespace, panosClient)
 
 	return &PanosCollector{
 		ctx:         ctx,
@@ -70,6 +71,7 @@ func NewPanosCollector(ctx context.Context, host string, username string, passwo
 			"PanoramaCollector":                  panoramaCollector,
 			"systemResourceUtilCollector":        systemResourceUtilCollector,
 			"networkCollector":                   networkCollector,
+			"bgpCollector":                       bgpCollector,
 		},
 		panosUp: prometheus.NewGauge(
 			prometheus.GaugeOpts{
