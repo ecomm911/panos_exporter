@@ -1172,3 +1172,107 @@ func (p *PaloAlto) GetNetworkTunnelTrafic(ctx context.Context) ([]NetworkQosInte
 
 	return networkQosInterfaceList, nil
 }
+
+// ----------------- Environmentals -----------------
+
+type EnvironmentalsResponse struct {
+	XMLName xml.Name `xml:"response"`
+	Status  string   `xml:"status,attr"`
+	Code    string   `xml:"code,attr,omitempty"`
+
+	Result struct {
+		Thermal struct {
+			Slot1 ThermalSlot `xml:"Slot1"`
+		} `xml:"thermal"`
+
+		Fan struct {
+			Slot1 FanSlot `xml:"Slot1"`
+		} `xml:"fan"`
+
+		Power struct {
+			Slot1 PowerSlot `xml:"Slot1"`
+		} `xml:"power"`
+
+		PowerSupply struct {
+			Slot1 PowerSupplySlot `xml:"Slot1"`
+		} `xml:"power-supply"`
+	} `xml:"result"`
+}
+
+// ----------------- Thermal -----------------
+type ThermalSlot struct {
+	Entries []ThermalEntry `xml:"entry"`
+}
+
+type ThermalEntry struct {
+	Slot        string  `xml:"slot"`
+	Description string  `xml:"description"`
+	Alarm       string  `xml:"alarm"`
+	DegreesC    float64 `xml:"DegreesC"`
+	Min         float64 `xml:"min"`
+	Max         float64 `xml:"max"`
+}
+
+// ----------------- Fan -----------------
+type FanSlot struct {
+	Entries []FanEntry `xml:"entry"`
+}
+
+type FanEntry struct {
+	Slot        string  `xml:"slot"`
+	Description string  `xml:"description"`
+	Alarm       string  `xml:"alarm"`
+	RPMs        float64 `xml:"RPMs"`
+	Min         float64 `xml:"min"`
+}
+
+// ----------------- Power -----------------
+type PowerSlot struct {
+	Entries []PowerEntry `xml:"entry"`
+}
+
+type PowerEntry struct {
+	Slot        string  `xml:"slot"`
+	Description string  `xml:"description"`
+	Alarm       string  `xml:"alarm"`
+	Volts       float64 `xml:"Volts"`
+	Min         float64 `xml:"min"`
+	Max         float64 `xml:"max"`
+}
+
+// ----------------- Power Supply -----------------
+type PowerSupplySlot struct {
+	Entries []PowerSupplyEntry `xml:"entry"`
+}
+
+type PowerSupplyEntry struct {
+	Slot        string `xml:"slot"`
+	Description string `xml:"description"`
+	Alarm       string `xml:"alarm"`
+	Inserted    string `xml:"Inserted"`
+	Min         string `xml:"min"`
+}
+
+// ----------------- Getter -----------------
+func (p *PaloAlto) GetEnvironmentals(ctx context.Context) (*EnvironmentalsResponse, error) {
+	_, iCancel := context.WithCancel(ctx)
+	defer iCancel()
+
+	query := "<show><system><environmentals></environmentals></system></show>"
+
+	_, body, errs := r.Clone().Get(fmt.Sprintf("%s&key=%s&type=op&cmd=%s", p.URI, p.Key, url.QueryEscape(query))).End()
+	if errs != nil && len(errs) > 0 {
+		return nil, errs[0]
+	}
+
+	var resp EnvironmentalsResponse
+	if err := xml.Unmarshal([]byte(body), &resp); err != nil {
+		return nil, err
+	}
+
+	if resp.Status != "success" {
+		return nil, fmt.Errorf("error code %s: %s (environmentals)", resp.Code, errorCodes[resp.Code])
+	}
+
+	return &resp, nil
+}
