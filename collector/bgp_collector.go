@@ -3,44 +3,48 @@ package collector
 import (
 	"context"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/jenningsloy318/panos_exporter/panos"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/log"
 )
 
-// BgpCollector collects BGP metrics
+// BgpCollector collects BGP metrics.
 type BgpCollector struct {
 	ctx         context.Context
 	panosClient *panos.PaloAlto
-	namespace   string
 
-	up *prometheus.Desc
+	sessionUp *prometheus.Desc
+	info      *prometheus.Desc
 
-	// Metric descriptors
 	numericMetrics map[string]*prometheus.Desc
 	boolMetrics    map[string]*prometheus.Desc
-	stringMetrics  map[string]*prometheus.Desc
 
 	collectorScrapeStatus *prometheus.GaugeVec
 }
 
-// NewBGPCollector creates a new collector
+// NewBGPCollector creates a new collector.
 func NewBGPCollector(ctx context.Context, namespace string, panosClient *panos.PaloAlto) *BgpCollector {
-	labelNames := []string{"peer_address", "local_address", "remote_as", "vr"}
+	labelNames := []string{"peer", "peer_address", "local_address", "remote_as", "vr", "peer_group"}
 
 	c := &BgpCollector{
 		ctx:         ctx,
 		panosClient: panosClient,
-		namespace:   namespace,
-		up: prometheus.NewDesc(
-			prometheus.BuildFQName(namespace, "bgp", "up"),
-			"Was the BGP scrape successful",
-			nil, nil,
+		sessionUp: prometheus.NewDesc(
+			prometheus.BuildFQName(namespace, "bgp", "session_up"),
+			"BGP session is established",
+			labelNames, nil,
+		),
+		info: prometheus.NewDesc(
+			prometheus.BuildFQName(namespace, "bgp", "info"),
+			"BGP peer information",
+			append(labelNames, "status", "peering_type", "peer_router_id"),
+			nil,
 		),
 		numericMetrics: make(map[string]*prometheus.Desc),
 		boolMetrics:    make(map[string]*prometheus.Desc),
-		stringMetrics:  make(map[string]*prometheus.Desc),
 		collectorScrapeStatus: prometheus.NewGaugeVec(
 			prometheus.GaugeOpts{
 				Namespace: namespace,
@@ -50,7 +54,6 @@ func NewBGPCollector(ctx context.Context, namespace string, panosClient *panos.P
 		),
 	}
 
-	// Standard numeric metrics
 	numericFields := []string{
 		"MsgUpdateIn", "MsgUpdateOut", "MsgTotalIn", "MsgTotalOut",
 		"LastUpdateAge", "StatusFlapCounts", "EstablishedCounts",
@@ -66,22 +69,20 @@ func NewBGPCollector(ctx context.Context, namespace string, panosClient *panos.P
 		)
 	}
 
-	// Prefix counter metrics (with afi_safi as an additional label)
 	prefixMetricFields := []string{
 		"PrefixIncomingTotal", "PrefixIncomingAccepted", "PrefixIncomingRejected",
 		"PrefixPolicyRejected", "PrefixOutgoingTotal", "PrefixOutgoingAdvertised",
 	}
 	for _, f := range prefixMetricFields {
 		snake := camelToSnake(f)
-		labels := append(labelNames, "afi_safi")
 		c.numericMetrics[f] = prometheus.NewDesc(
 			prometheus.BuildFQName(namespace, "bgp", snake),
 			fmt.Sprintf("BGP prefix counter %s", snake),
-			labels, nil,
+			append(labelNames, "afi_safi"),
+			nil,
 		)
 	}
 
-	// Boolean metric descriptors
 	boolFields := []string{
 		"PasswordSet", "Passive", "RemovePrivateAS",
 		"NexthopSelf", "NexthopThirdparty", "NexthopPeer",
@@ -96,75 +97,56 @@ func NewBGPCollector(ctx context.Context, namespace string, panosClient *panos.P
 		)
 	}
 
-	// String indicator metrics
-	stringFields := []string{
-		"Status", "Peer", "PeeringType", "PeerGroup", "PeerRouterID", "LastError",
-	}
-	for _, f := range stringFields {
-		snake := camelToSnake(f)
-		labels := append(labelNames, snake)
-		c.stringMetrics[f] = prometheus.NewDesc(
-			prometheus.BuildFQName(namespace, "bgp", snake),
-			fmt.Sprintf("BGP string indicator %s", snake),
-			labels, nil,
-		)
-	}
-
-	// PeerCapability (two extra labels: capability, value)
-	c.stringMetrics["PeerCapability"] = prometheus.NewDesc(
-		prometheus.BuildFQName(namespace, "bgp", "peer_capability"),
-		"BGP peer capabilities",
-		append(labelNames, "capability", "value"),
-		nil,
-	)
-
 	return c
 }
 
-// Describe sends all metric descriptors to Prometheus
+// Describe sends all metric descriptors to Prometheus.
 func (c *BgpCollector) Describe(ch chan<- *prometheus.Desc) {
-	// General status metric
-	ch <- c.up
+	ch <- c.sessionUp
+	ch <- c.info
 
-	// Numeric metrics (including prefix counters)
 	for _, desc := range c.numericMetrics {
 		ch <- desc
 	}
 
-	// Boolean metrics
 	for _, desc := range c.boolMetrics {
 		ch <- desc
 	}
 
-	// String indicator metrics (including PeerCapability with extra labels)
-	for _, desc := range c.stringMetrics {
-		ch <- desc
-	}
-
-	// Internal scrape status
 	c.collectorScrapeStatus.Describe(ch)
 }
 
-// Collect fetches BGP info and sends metrics
+// Collect fetches BGP info and sends metrics.
 func (c *BgpCollector) Collect(ch chan<- prometheus.Metric) {
 	cctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 
 	bgpData, err := c.panosClient.GetBGPInfo(cctx)
 	if err != nil {
-		log.Errorf("Error fetching BGP info: %v", err)
-		ch <- prometheus.MustNewConstMetric(c.up, prometheus.GaugeValue, 0)
+		log.Errorf("Error fetching BGP info for firewall %s with command %q: %v", c.panosClient.Host, panos.ShowBGPInfoCommand, err)
+		c.collectorScrapeStatus.WithLabelValues("bgp").Set(float64(0))
+		c.collectorScrapeStatus.Collect(ch)
 		return
 	}
-	ch <- prometheus.MustNewConstMetric(c.up, prometheus.GaugeValue, 1)
 
 	for _, peer := range bgpData.Result.Entries {
 		labelValues := []string{
-			peer.PeerAddress,
-			peer.LocalAddress,
+			peer.Peer,
+			stripPort(peer.PeerAddress),
+			stripPort(peer.LocalAddress),
 			fmt.Sprintf("%d", peer.RemoteAS),
 			peer.VR,
+			peer.PeerGroup,
 		}
+
+		sessionUp := 0
+		if peer.Status == "Established" {
+			sessionUp = 1
+		}
+		ch <- prometheus.MustNewConstMetric(c.sessionUp, prometheus.GaugeValue, float64(sessionUp), labelValues...)
+
+		infoLabelValues := append(labelValues, peer.Status, peer.PeeringType, peer.PeerRouterID)
+		ch <- prometheus.MustNewConstMetric(c.info, prometheus.GaugeValue, 1, infoLabelValues...)
 
 		numericValues := map[string]float64{
 			"MsgUpdateIn":          float64(peer.MsgUpdateIn),
@@ -183,20 +165,9 @@ func (c *BgpCollector) Collect(ch chan<- prometheus.Metric) {
 			"PrefixLimit":          float64(peer.PrefixLimit),
 		}
 		for k, v := range numericValues {
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Errorf(
-							"Failed metric %s with labels %v and value %v: %v",
-							k, labelValues, v, r,
-						)
-					}
-				}()
-				ch <- prometheus.MustNewConstMetric(c.numericMetrics[k], prometheus.GaugeValue, v, labelValues...)
-			}()
+			ch <- prometheus.MustNewConstMetric(c.numericMetrics[k], prometheus.GaugeValue, v, labelValues...)
 		}
 
-		// Boolean values
 		boolValues := map[string]float64{
 			"PasswordSet":       boolToFloat(peer.PasswordSet),
 			"Passive":           boolToFloat(peer.Passive),
@@ -212,27 +183,6 @@ func (c *BgpCollector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(c.boolMetrics[k], prometheus.GaugeValue, v, labelValues...)
 		}
 
-		// String values (labels, like status/peer info)
-		stringValues := map[string]string{
-			"Status":       peer.Status,
-			"Peer":         peer.Peer,
-			"PeeringType":  peer.PeeringType,
-			"PeerGroup":    peer.PeerGroup,
-			"PeerRouterID": peer.PeerRouterID,
-			"LastError":    peer.LastError,
-		}
-		for k, v := range stringValues {
-			stringLabelValues := append(labelValues, v)
-			ch <- prometheus.MustNewConstMetric(c.stringMetrics[k], prometheus.GaugeValue, 1, stringLabelValues...)
-		}
-
-		// Capabilities (multiple entries)
-		for _, cap := range peer.PeerCapability {
-			capLabelValues := append(labelValues, cap.Capability, cap.Value)
-			ch <- prometheus.MustNewConstMetric(c.stringMetrics["PeerCapability"], prometheus.GaugeValue, 1, capLabelValues...)
-		}
-
-		// Prefix counters per AFI/SAFI
 		for _, pc := range peer.PrefixCounters {
 			pcLabelValues := append(labelValues, pc.AFISAFI)
 
@@ -247,4 +197,19 @@ func (c *BgpCollector) Collect(ch chan<- prometheus.Metric) {
 
 	c.collectorScrapeStatus.WithLabelValues("bgp").Set(float64(1))
 	c.collectorScrapeStatus.Collect(ch)
+}
+
+func stripPort(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err == nil {
+		return host
+	}
+
+	if strings.Count(address, ":") == 1 {
+		if idx := strings.Index(address, ":"); idx >= 0 {
+			return address[:idx]
+		}
+	}
+
+	return address
 }
