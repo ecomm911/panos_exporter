@@ -177,6 +177,8 @@ type PrefixEntry struct {
 	OutgoingAdvertised int   `xml:"outgoing-advertised"`
 }
 
+const ShowBGPInfoCommand = "<show><routing><protocol><bgp><peer></peer></bgp></protocol></routing></show>"
+
 // commandOutput holds the results of our operational mode commands that were issued.
 
 var (
@@ -1249,7 +1251,7 @@ func (p *PaloAlto) GetBGPInfo(ctx context.Context) (*BGPResponse, error) {
 	_, iCancel := context.WithCancel(ctx)
 	defer iCancel()
 
-	query := "<show><routing><protocol><bgp><peer></peer></bgp></protocol></routing></show>"
+	query := ShowBGPInfoCommand
 	_, body, errs := r.Clone().Get(fmt.Sprintf("%s&key=%s&type=op&cmd=%s", p.URI, p.Key, url.QueryEscape(query))).End()
 	if errs != nil && len(errs) > 0 {
 		return nil, errs[0]

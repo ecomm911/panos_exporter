@@ -123,7 +123,7 @@ func (c *BgpCollector) Collect(ch chan<- prometheus.Metric) {
 
 	bgpData, err := c.panosClient.GetBGPInfo(cctx)
 	if err != nil {
-		log.Errorf("Error fetching BGP info: %v", err)
+		log.Errorf("Error fetching BGP info for firewall %s with command %q: %v", c.panosClient.Host, panos.ShowBGPInfoCommand, err)
 		c.collectorScrapeStatus.WithLabelValues("bgp").Set(float64(0))
 		c.collectorScrapeStatus.Collect(ch)
 		return
