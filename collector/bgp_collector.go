@@ -206,9 +206,8 @@ func stripPort(address string) string {
 	}
 
 	if strings.Count(address, ":") == 1 {
-		host, _, found := strings.Cut(address, ":")
-		if found {
-			return host
+		if idx := strings.Index(address, ":"); idx >= 0 {
+			return address[:idx]
 		}
 	}
 
